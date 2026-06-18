@@ -199,7 +199,7 @@ p <- ggtree(prop_tree) %<+% prop_meta +
 
 ggsave("tree_propionibacterium.png", plot = p, width = 6, height = 4)
 
-write.csv(select(prop_meta, tip, bin), file = "tree_propionibacterium_bins.csv", row.names = FALSE, quote = FALSE)
+write.csv(select(prop_meta, tip, bin, host_order), file = "tree_propionibacterium_bins.csv", row.names = FALSE, quote = FALSE)
 
 #####################################
 #### EXTRA PLOT FOR ACTINOMYCES #####
@@ -273,4 +273,4 @@ p <- ggtree(act_tree) %<+% act_meta +
 
 ggsave("tree_actinomyces.png", plot = p, width = 6, height = 4)
 
-write.csv(select(act_meta, tip, bin), file = "tree_actinomyces_bins.csv", row.names = FALSE, quote = FALSE)
+write.csv(select(act_meta, tip, bin, host_order), file = "tree_actinomyces_bins.csv", row.names = FALSE, quote = FALSE)
