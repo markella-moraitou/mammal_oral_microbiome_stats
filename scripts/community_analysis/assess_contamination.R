@@ -54,7 +54,7 @@ tax <- read.table(file.path(indir, "taxonomy_table_CAT.tsv"), sep = "\t", header
 habitats_table <- read.csv(file.path(outdir, "habitat_relations.csv"))
 
 # Match species names from omnicrobe to phyloseq
-names_ids <- read.csv(file.path(outdir, "names_to_ids_filt_old.csv")) # Remember to update
+names_ids <- read.csv(file.path(outdir, "names_to_ids_filt.csv")) # Remember to update
 
 ### Set up thresholds for filtering
 

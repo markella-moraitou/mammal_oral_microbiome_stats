@@ -104,8 +104,8 @@ cmd <- paste(
     'python $scriptdir/access_omnicrobe_db.py $outdir/taxids.tmp $outdir "phenotype";',
     'python $scriptdir/access_omnicrobe_db.py $outdir/taxids.tmp $outdir "use";',
     'rm $outdir/taxids.tmp',
-    sep = " "
-)
+    sep = " ")
+
 system(cmd)
 
 cat("Finished getting taxids and omnicrobe data.\n")
