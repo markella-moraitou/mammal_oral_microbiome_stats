@@ -156,8 +156,8 @@ custom_ord_plot <- function(phyloseq, ordination, colour_var, shape_var, arrows_
                 constraint_lab_style = list(colour = "grey20", alpha = 0.7, size = 5),
                 constraint_vec_style = vec_constraint(colour = "grey20", alpha = 0.5)) +
     rda_theme() +
-    geom_point(aes_string(colour = colour_var, shape=shape_var), alpha = 0.6, size = 2) +
-    geom_phylopic(data = centroids, aes_string(fill=colour_var), colour = "black", alpha = 0.8, uuid = centroids$uid, width = phylopic_width)
+    geom_point(aes(colour = !!sym(colour_var), shape=!!sym(shape_var)), alpha = 0.6, size = 2) +
+    geom_phylopic(data = centroids, aes(fill=!!sym(colour_var)), colour = "black", alpha = 0.8, uuid = centroids$uid, width = phylopic_width)
   
   if (type == "RDA") {
     # Reorder layers to have constraint arrows and labels on top of points and phylopics
