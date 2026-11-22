@@ -20,6 +20,7 @@ library(microbiome)
 library(stringr)
 library(philr)
 library(microbiome)
+library(vegan)
 
 #### VARIABLES AND WORKING DIRECTORY ####
 
@@ -45,16 +46,24 @@ url <- "https://data.gtdb.ecogenomic.org/releases/release220/220.0/"
 
 # Download tree and metadata
 options(timeout = 600)
+
 download.file(paste0(url, "bac120_r220.tree.gz"), file.path(outdir, "bac120_r220.tree.gz"))
 download.file(paste0(url, "bac120_taxonomy_r220.tsv.gz"), file.path(outdir, "bac120_taxonomy_r220.tsv.gz"))
 
+download.file(paste0(url, "ar53_r220.tree.gz"), file.path(outdir, "ar53_r220.tree.gz"))
+download.file(paste0(url, "ar53_taxonomy_r220.tsv.gz"), file.path(outdir, "ar53_taxonomy_r220.tsv.gz"))
+
 bac_tree <- read.tree(gzfile(file.path(outdir, "bac120_r220.tree.gz")))
 bac_meta <- read_tsv(file.path(outdir, "bac120_taxonomy_r220.tsv.gz"), col_names = FALSE)
+
+ar_tree <- read.tree(gzfile(file.path(outdir, "ar53_r220.tree.gz")))
+ar_meta <- read_tsv(file.path(outdir, "ar53_taxonomy_r220.tsv.gz"), col_names = FALSE)
 
 #######################
 #### GET TAXA TREE ####
 #######################
 
+# Bacterial tree
 # Keep only metadata in tree
 bac_meta_f <- bac_meta %>% filter(X1 %in% bac_tree$tip.label)
 
@@ -77,7 +86,32 @@ bac_meta_f$phyname <- bac_taxa$taxa_names[match(bac_meta_f$species, bac_taxa$fix
 
 # Subset tree
 bac_tree$tip.label <- bac_meta_f$phyname[match(bac_tree$tip.label, bac_meta_f$X1)]
-tree <- drop.tip(bac_tree, setdiff(bac_tree$tip.label, bac_meta_f$phyname))
+bac_tree_f <- drop.tip(bac_tree, setdiff(bac_tree$tip.label, bac_meta_f$phyname))
+
+## Archaeal tree
+# Keep only metadata in tree
+ar_meta_f <- ar_meta %>% filter(X1 %in% ar_tree$tip.label)
+
+# Split taxonomy column
+ar_meta_f <- ar_meta_f %>% separate(X2, into = c("d", "p", "c", "o", "f", "g", "s"), sep = ";") %>%
+  mutate(species = str_remove(s, "s__"))
+
+# Filter metadata to only include taxa in phyloseq object
+ar_taxa <- data.frame(taxa_names = taxa_names(subset_taxa(phy_sp_f, superkingdom == "Archaea")))
+ar_taxa$fix_names <- str_remove(ar_taxa$taxa_names, "\\*")
+
+cat('Taxa that are not found in the ar53_taxonomy_r220 table:\n')
+ar_taxa[!ar_taxa$fix_names %in% ar_meta_f$species]
+
+# Extract tip labels from the species in the dataset
+ar_meta_f <- filter(ar_meta_f, species %in% ar_taxa$fix_names) %>% ungroup()
+
+# Add phyname
+ar_meta_f$phyname <- ar_taxa$taxa_names[match(ar_meta_f$species, ar_taxa$fix_names)]
+
+# Subset tree
+ar_tree$tip.label <- ar_meta_f$phyname[match(ar_tree$tip.label, ar_meta_f$X1)]
+ar_tree_f <- drop.tip(ar_tree, setdiff(ar_tree$tip.label, ar_meta_f$phyname))
 
 #### Give nodes more informative names ####
 
@@ -103,20 +137,125 @@ get_node_labels <- function(tree, metadata) {
     return(tree)
 }
 
-tree <- get_node_labels(tree, bac_meta_f)
+bac_tree_f <- get_node_labels(bac_tree_f, bac_meta_f)
 
-write.tree(tree, file = file.path(phydir, "phy_tree.tree"))
+write.tree(bac_tree_f, file = file.path(phydir, "bac_tree.tree"))
+
+ar_tree_f <- get_node_labels(ar_tree_f, ar_meta_f)
+
+write.tree(ar_tree_f, file = file.path(phydir, "ar_tree.tree"))
+
+# Combine trees
+
+# First create a single bifurcation splitting the bacterial and archaeal trees
+base_tree <- read.tree(text = "(Bacteria, Archaea);")
+
+# Add Bacteria tree
+phy_tree <- bind.tree(base_tree, bac_tree_f, where = which(base_tree$tip.label == "Bacteria"), position = 0)
+
+# Add Archaea tree
+phy_tree <- bind.tree(phy_tree, ar_tree_f, where = which(phy_tree$tip.label == "Archaea"), position = 0)
+
+write.tree(phy_tree, file = file.path(phydir, "phy_tree.tree"))
+
+###################
+#### PLOT TREE ####
+###################
+
+# Plot microbial tree and colour tips by phylum
+tree_meta <- rbind(bac_meta_f, ar_meta_f) %>% filter(species %in% phy_tree$tip.label) %>% rename(tip.label = species) %>%
+  mutate(p = case_when(d == "d__Archaea" ~ "Other Archaea",
+                       TRUE ~ str_remove(str_remove(p, "p__"), "_.*"))) %>%
+  select(tip.label, p)
+
+p <- ggtree(phy_tree, layout = "fan")  %<+% tree_meta +
+  geom_tiplab(size = 1, aes(colour = p), name = "Phylum") +
+  scale_color_manual(values = phylum_palette) +
+  ggtitle("Bacterial and Archaeal phylogenetic tree for OTUs in dataset") +
+  theme(legend.position = "top") +
+  guides(colour = guide_legend(nrow = 3, override.aes = list(size=3)))
+
+# Add average abundance as barplot 
+abund_df <- as.data.frame(otu_table(phy_sp_f)) %>%
+  rownames_to_column("OTU") %>%
+  pivot_longer(-OTU, names_to = "Sample", values_to = "Abundance") %>%
+  group_by(OTU) %>%
+  summarise(Mean_Abundance = mean(Abundance)) %>%
+  rename(tip.label = OTU)
+
+p <- p + geom_fruit(data = abund_df, geom = geom_bar,
+                    mapping = aes(x = Mean_Abundance, y = tip.label),
+                    orientation = "y", stat = "identity",
+                    pwidth = 0.3, size = 0.1, fill = "darkgrey")
+
+ggsave(p, filename = file.path(outdir, "phy_tree.png"), width = 20, height = 20, units = "in", dpi = 300)
 
 #################################
 #### CREATE PHYLOSEQ OBJECTS ####
 #################################
 
-# CLR transformation
-phy_sp_f_clr <- phy_sp_f %>% microbiome::transform("clr")
+#### CLR transformation ####
 
-# PhiLR transformation
-phy_sp_philr <- phyloseq(otu_table(phy_sp_f), sample_data(phy_sp_f), tax_table(phy_sp_f), phy_tree(tree))
-philr_otu <- philr(phy_sp_philr, pseudocount=10^-5)
+# Try a few pseudocounts for CLR transformation
+unique_relabs <- unique(as.vector(otu_table(transform(phy_sp_f, "compositional"))))
+default_pseudocount <- min(unique_relabs[unique_relabs > 0]) / 2
+
+pseudocounts <- c(default_pseudocount/10000, default_pseudocount/1000, default_pseudocount/100, default_pseudocount/10, default_pseudocount, 0)
+
+# Compare permanova R2 for species, orders and dietary categories
+permanova_df <- data.frame(pseudocount = numeric(), group = character(), R2 = numeric(), signif = factor())
+plot_list <- list()
+
+for (ps in pseudocounts) {
+  cat("Trying pseudocount:", ps, "\n")
+  phy_test <- phy_sp_f %>% microbiome::transform("compositional")
+  phy_test@otu_table <- phy_test@otu_table + ps
+  phy_test <- phy_test %>% microbiome::transform("clr")
+  # PCA
+  pca <- prcomp(t(otu_table(phy_test)))
+  pca_df <- as.data.frame(pca$x) %>% select(PC1, PC2) %>%
+    cbind(as.data.frame(sample_data(phy_test))) %>% rownames_to_column("Sample")
+  p <- ggplot(pca_df, aes(x = PC1, y = PC2, color = Species)) +
+    geom_point(size = 3) +
+    scale_color_manual(values = species_palette) +
+    labs(title = paste("PCA of CLR-transformed data with pseudocount =", ps),
+         x = "PC1", y = "PC2") +
+    custom_theme()
+  plot_list[[paste0("pseudocount_", ps)]] <- p
+  # permanovas
+  perm <- adonis2(t(otu_table(phy_test)) ~ phy_test@sam_data$diet.general + phy_test@sam_data$Order + phy_test@sam_data$Species, method = "euclidean", permutations = 999, by = "term")
+  permanova_df <- rbind(permanova_df, data.frame(pseudocount = ps, group = c("Diet category", "Order", "Species"), R2 = perm$R2[0:3], signif = factor(perm$`Pr(>F)`[0:3] < 0.05, levels = c(TRUE, FALSE))))
+}
+
+pdf(file.path(outdir, "test_clr_pseudocounts.pdf"), width = 8, height = 6)
+
+for (pname in names(plot_list)) {
+  print(plot_list[[pname]])
+}
+
+permanova_df <- permanova_df %>% filter(pseudocount > 0)
+
+ggplot(permanova_df, aes(x = pseudocount, y = R2, color = group)) +
+  geom_line() + geom_point(aes(shape = signif), size = 3) +
+  scale_color_manual(values = c("Species" = "#A41B1B", "Order" = "#E35D5D", "Diet category" = "#2C9F2C")) +
+  scale_x_log10(breaks = pseudocounts) +
+  geom_vline(xintercept = default_pseudocount, linetype = "dashed", color = "grey") +
+  geom_text(data = data.frame(x = default_pseudocount, y = 0.15, label = "Default pseudocount"), aes(x = x, y = y, label = label), color = "grey", angle = 90, vjust = -0.5) +
+  labs(title = "R2 for different pseudocounts in CLR transformation",
+       x = "Pseudocount (log scale)", y = "R2") +
+  custom_theme()
+
+dev.off()
+
+# R2 values are more stable for lower pseudocounts, so I will select a pseudocount 100x smaller than default
+# Need to transform to compositional first, then add pseudocount, then transform to CLR
+phy_sp_f_comp <- phy_sp_f %>% microbiome::transform("compositional")
+phy_sp_f_comp@otu_table <- phy_sp_f_comp@otu_table + default_pseudocount/100
+phy_sp_f_clr <- phy_sp_f_comp %>% microbiome::transform("clr")
+
+#### PhiLR transformation ####
+phy_sp_philr <- phyloseq(otu_table(phy_sp_f), sample_data(phy_sp_f), tax_table(phy_sp_f), phy_tree(phy_tree))
+philr_otu <- philr(phy_sp_philr, pseudocount=10^-5, ilr.weights = "uniform")
 
 write.table(philr_otu, file = file.path(phydir, "phy_sp_philr_OTU.tsv"), sep = "\t", row.names = TRUE, quote = FALSE)
 
@@ -187,36 +326,6 @@ for (obj in c("phy_habitat", "phy_artio", "phy_carni", "phy_prim", "phy_deep",
                "phy_habitat_philr", "phy_artio_philr", "phy_carni_philr", "phy_prim_philr", "phy_deep_philr")) {
   saveRDS(get(obj), file.path(phydir, paste0(obj, ".RDS")))
 }
-
-###################
-#### PLOT TREE ####
-###################
-
-# Plot microbial tree and colour tips by phylum
-tree_meta <- bac_meta_f %>% filter(s %in% tree$tip.label) %>% rename(tip.label = species) %>%
-  mutate(p = str_remove(p, "p__")) %>% select(tip.label, p)
-
-p <- ggtree(tree)  %<+% tree_meta +
-  geom_tiplab(size = 1, aes(colour = p), name = "Phylum") +
-  scale_color_manual(values = phylum_palette) +
-  ggtitle("Bacterial phylogenetic tree for OTUs in dataset") +
-  theme(legend.position = "top") +
-  guides(colour = guide_legend(nrow = 3, override.aes = list(size=3)))
-
-# Add average abundance as barplot 
-abund_df <- as.data.frame(otu_table(phy_sp_f)) %>%
-  rownames_to_column("OTU") %>%
-  pivot_longer(-OTU, names_to = "Sample", values_to = "Abundance") %>%
-  group_by(OTU) %>%
-  summarise(Mean_Abundance = mean(Abundance)) %>%
-  rename(tip.label = OTU)
-
-p <- p + geom_fruit(data = abund_df, geom = geom_bar,
-                    mapping = aes(x = Mean_Abundance, y = tip.label),
-                    orientation = "y", stat = "identity",
-                    pwidth = 0.3, size = 0.1, fill = "darkgrey")
-
-ggsave(p, filename = file.path(outdir, "phy_tree.png"), width = 5, height = 30, units = "in", dpi = 300)
 
 # Remove downloaded files to save space
 file.remove(file.path(outdir, "bac120_r220.tree.gz"))
