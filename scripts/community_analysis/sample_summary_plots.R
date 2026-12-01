@@ -9,6 +9,8 @@
 #### LOAD PACKAGES ####
 library(dplyr)
 library(tidyr)
+library(reshape2)
+library(readxl)
 library(tibble)
 library(ggplot2)
 library(ggnewscale)
@@ -16,6 +18,7 @@ library(ape)
 library(ggtree)
 library(phytools)
 library(rphylopic)
+library(vegan)
 
 #### VARIABLES AND WORKING DIRECTORY ####
 
@@ -44,6 +47,23 @@ host_trees <- read.nexus(file.path(indir, "mammal_vertlife.nex"))
 
 # Phylopic data for plotting
 phylopics <- read.csv(file.path(indir, "palettes", "phylopics.csv"))
+
+
+# Path to the Excel file
+excel_file <- file.path(indir, "pmic8053-sup-0009-tableS1.xlsx")
+
+# Load all sheets into a list
+saliva_proteomes <- lapply(excel_sheets(excel_file), function(sheet) {
+    if (sheet != "Legend") {
+        read_excel(excel_file, sheet = sheet, skip = 1) %>% select(prot_desc) %>%
+        mutate(species = sheet, presence = 1) %>%
+        # Keep only unique rows (tables include many peptides from the same protein)
+        unique
+        }
+    }) %>%
+    # Merge all dataframes into one and make wider
+    bind_rows() %>% dcast(prot_desc ~ species, value.var = "presence", fill = 0) %>%
+    column_to_rownames("prot_desc")
 
 ########################
 #### SUMMARISE DIET ####
@@ -328,3 +348,30 @@ p <- ggplot(metadata, aes(y = Common.name, x = unmapped_count, fill = this_study
     facet_grid(rows = vars(Order), space = "free", scales = "free")
 
 ggsave(filename =  file.path(subdir, "read_count_per_species.png"), p, width  =  8, height = 12)
+
+#################################
+#### SALIVA COMPOSITION DATA ####
+#################################
+
+# Visualise saliva composition data from Sousa-Pereira et al. (as a comparison to diet data)
+
+## Plot PCoA of saliva proteome data
+pcoa <- cmdscale(vegdist(t(saliva_proteomes), method = "jaccard"), k = 2, eig = TRUE)
+
+pcoa_df <- as.data.frame(pcoa$points) %>% rownames_to_column("Species") %>%
+            rename(PC1 = V1, PC2 = V2) %>%
+            mutate(Order = case_when(Species %in% c("Cattle", "Sheep") ~ "Artiodactyla",
+                                     Species == "Dog" ~ "Carnivora",
+                                     Species == "Horse" ~ "Perissodactyla",
+                                     Species == "Human" ~ "Primates",
+                                     Species == "Rabbit" ~ "Lagomorpha",
+                                     Species == "Rat" ~ "Rodentia"))
+
+p <- ggplot(pcoa_df, aes(x = PC1, y = PC2, label = Species, colour = Order)) +
+    geom_text(vjust = -0.5, hjust = 0.5) +
+    scale_colour_manual(values = order_palette) +
+    labs(x = paste0("PC1 (", round(pcoa$eig[1] / sum(pcoa$eig) * 100, 1), "%)"),
+         y = paste0("PC2 (", round(pcoa$eig[2] / sum(pcoa$eig) * 100, 1), "%)")) +
+    custom_theme()
+
+ggsave(p, filename = file.path(subdir, "saliva_proteome_pcoa.png"), width = 6, height = 5)

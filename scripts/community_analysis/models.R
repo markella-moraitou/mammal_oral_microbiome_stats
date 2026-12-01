@@ -21,10 +21,12 @@ library(microbiome)
 library(stringr)
 library(vegan)
 library(ecodist)
+library(readxl)
 library(conflicted)
 
 # Explicitly resolve the conflict
 conflict_prefer("as.phylo", "ape")
+conflict_prefer("filter", "dplyr")
 
 # Directory and file paths paths
 indir <- normalizePath(file.path("..", "..", "input")) # Directory with phyloseq output and sample metadata
@@ -63,6 +65,24 @@ host_consensus <- read.tree(file.path(outdir, "host_consensus.tre"))
 
 # Bacterial phylogeny (GTDB)
 bac_tree <- read.tree(file.path(phydir, "phy_tree.tree"))
+
+# Load saliva proteome data to test for a subset of the dataset
+
+# Path to the Excel file
+excel_file <- file.path(indir, "pmic8053-sup-0009-tableS1.xlsx")
+
+# Load all sheets into a list
+saliva_proteomes <- lapply(excel_sheets(excel_file), function(sheet) {
+    if (sheet != "Legend") {
+        read_excel(excel_file, sheet = sheet, skip = 1) %>% select(prot_desc) %>%
+        mutate(species = sheet, presence = 1) %>%
+        # Keep only unique rows (tables include many peptides from the same protein)
+        unique
+        }
+    }) %>%
+    # Merge all dataframes into one and make wider
+    bind_rows() %>% dcast(prot_desc ~ species, value.var = "presence", fill = 0) %>%
+    column_to_rownames("prot_desc")
 
 ###################
 #### PREP DATA ####
@@ -192,7 +212,7 @@ get_mb_dist <- function(phy, tax, method = c("jaccard", "aitchison", "philr"), t
                       "philr" = "euclidean")
     mbdist_list <- list()
     if ("jaccard" %in% method) {
-        mbdist <- vegdist(t(phy_raw@otu_table), method="jaccard")
+        mbdist <- vegdist(t(phy_raw@otu_table), method="jaccard", binary = TRUE)
         (scale == TRUE) & (mbdist <- as.dist(scale(mbdist))) # Scale microbiome distances
         mbdist_list[["jaccard"]] <- mbdist
     } 
@@ -271,6 +291,7 @@ for (tax in tax_ranks) {
 }
 
 saveRDS(dist_list, file = file.path(subdir, "mb_distances_all_levels.RDS"))
+# dist_list <- readRDS(file = file.path(subdir, "mb_distances_all_levels.RDS"))
 
 # Run MRM for each taxonomic level and each dataset, for each distance metric
 # randomly sampling 5 samples per species
@@ -282,8 +303,7 @@ distances_wo_species <- list("phy_dist" = phy_dist,
                             "habitat_dist" = habitat_dist,
                             "ruminant_dist" = ruminant_dist)
 
-distances_with_species <- list(
-                            "species_dist" = species_dist,
+distances_with_species <- list("species_dist" = species_dist,
                             "phy_dist" = phy_dist,
                             "diet_dist" = diet_dist,
                             "habitat_dist" = habitat_dist,
@@ -425,6 +445,234 @@ p <- ggplot(mrm_results_species_df,
 
 ggsave(p, filename = file.path(subdir, "mrm_results_with_species_barplot.png"), width = 8, height = 10)
 
+######################################
+#### Effect of saliva composition ####
+######################################
+
+#### Prepare proteome distance ####
+# Will match dog, horse, sheep, cattle, human and rat to their closest relatives the oral microbiome dataset
+
+proteome_data_match <- phy_sp_f@sam_data %>% data.frame %>% select(Species, Genus:Order) %>% rownames_to_column("Sample") %>%
+                    mutate(Taxon_match = case_when(Suborder == "Caniformia" ~ "Dog",
+                                                   Species %in% c("Equus caballus", "Equus quagga") ~ "Horse",
+                                                   Subfamily == "Caprinae" ~ "Sheep",
+                                                   Subfamily == "Bovinae" ~ "Cattle",
+                                                   Subfamily == "Homininae" ~ "Human")) %>%
+                    # Remove samples without a match
+                    filter(!is.na(Taxon_match)) %>% select(Sample, Taxon_match, Order)
+
+## Proteome distances
+proteome_dist_melt <- as.data.frame(scale(vegdist(t(saliva_proteomes), method = "jaccard", binary = TRUE))) %>%
+    rownames_to_column("Item1") %>%
+    melt(idvar = "Item1") %>%
+    rename(Item2 = variable, proteome_distance = value) %>%
+    filter(Item1 %in% proteome_data_match$Taxon_match & Item2 %in% proteome_data_match$Taxon_match) %>%
+    # Now link these taxonomic orders to the samples in the dataset
+    left_join(proteome_data_match, by=c("Item1"="Taxon_match"), relationship = "many-to-many") %>%
+    left_join(proteome_data_match, by=c("Item2"="Taxon_match"), relationship = "many-to-many", suffix = c("1","2"))
+
+proteome_dist <- dcast(proteome_dist_melt, Sample1 ~ Sample2, value.var = "proteome_distance") %>% column_to_rownames("Sample1") %>% as.dist
+
+#### Filter other distance matrices ####
+# Subset all other explanatory matrices to those represented in the proteome dataset
+# Species
+species_filt_dist <- as.dist(as.matrix(species_dist)[rownames(as.matrix(proteome_dist)), colnames(as.matrix(proteome_dist))])
+
+# Phylogenetic
+phy_filt_dist <- as.dist(as.matrix(phy_dist)[rownames(as.matrix(proteome_dist)), colnames(as.matrix(proteome_dist))])
+
+# Diet
+diet_filt_dist <- as.dist(as.matrix(diet_dist)[rownames(as.matrix(proteome_dist)), colnames(as.matrix(proteome_dist))])
+
+# Habitat
+habitat_filt_dist <- as.dist(as.matrix(habitat_dist)[rownames(as.matrix(proteome_dist)), colnames(as.matrix(proteome_dist))])
+
+# Ruminant
+ruminant_filt_dist <- as.dist(as.matrix(ruminant_dist)[rownames(as.matrix(proteome_dist)), colnames(as.matrix(proteome_dist))])
+
+#### Run MRM on this subset ####
+new_distance_list = list("species_filt_dist" = species_filt_dist,
+                       "phy_filt_dist" = phy_dist_filt,
+                       "diet_filt_dist" = diet_dist_filt,
+                       "habitat_filt_dist" = habitat_dist_filt,
+                       "ruminant_filt_dist" = ruminant_dist_filt,
+                       "proteome_dist" = proteome_dist)
+
+mrm_results_saliva_prot <- list()
+
+# Dataframe mapping Sample to Species
+sample_species_map <- data.frame(phy_sp_f@sam_data) %>% rownames_to_column("Sample") %>%
+                          select(Sample, Species) %>% filter(Sample %in% row.names(as.matrix(proteome_dist)))
+
+for(i in 1:length(dist_list)) {
+    # For each dataset for each taxonomic level
+    tax <- names(dist_list)[i] # Taxonomic level
+    distances <- dist_list[[i]] # List of distance matrices (jaccard, aitchison, philr)
+    for (method in names(distances)) {
+        cat("Running MRM for", method, "in", tax, "level with saliva proteome data\n")
+        mb_dist <- distances[[method]]
+        ## Important: subset to samples represented in the proteome dataset
+        mb_dist_filt <- as.dist(as.matrix(mb_dist)[rownames(as.matrix(proteome_dist)), colnames(as.matrix(proteome_dist))])
+        df <- sampling_mrm(mb_dist = mb_dist_filt, predictor_dists = new_distance_list, niter = 100, sample_map = sample_species_map)
+        df$Taxonomic_level <- tax
+        df$Distance <- method
+        mrm_results_saliva_prot[[paste(tax, method, sep="-")]] <- df
+    }
+}
+
+# Display results
+mrm_results_saliva_df <- bind_rows(mrm_results_saliva_prot) %>% dplyr::filter(Variable != "Int") %>%
+                    mutate(sig = case_when(pval < 0.05 ~ "*",
+                                           TRUE ~ "")) %>%
+                    mutate(Distance = factor(recode(Distance,
+                                            "jaccard" = "Jaccard",
+                                            "aitchison" = "Aitchison",
+                                            "philr" = "Philr"),
+                                            levels = c("Aitchison", "Philr", "Jaccard"))) %>%
+                    mutate(Taxonomic_level = factor(Taxonomic_level, levels = c("species", "genus", "family", "order", "class", "phylum"))) %>%
+                    mutate(Variable = str_remove(Variable, "_dist_filt")) %>% 
+                    mutate(Variable = factor(recode(Variable,
+                                            "species_filt" = "Species identity",
+                                            "phy_filt" = "Host phylogeny",
+                                            "diet_filt" = "Diet",
+                                            "ruminant_filt" = "Ruminant status",
+                                            "habitat_filt" = "Habitat",
+                                            "proteome" = "Saliva proteome"),
+                                            levels = c("Species identity", "Host phylogeny", "Diet", "Saliva proteome",  "Ruminant status", "Habitat")))
+
+colnames(mrm_results_saliva_df) <- gsub('mb_dist', 'coef', colnames(mrm_results_saliva_df), fixed=TRUE)
+
+write.csv(mrm_results_saliva_df, file = file.path(subdir, "mrm_results_saliva.csv"), row.names = FALSE, quote = TRUE)
+
+mrm_results_saliva_df <- mrm_results_saliva_df %>% dplyr::filter(Taxonomic_level %in% c("species", "genus", "order", "phylum"))
+
+# Plot result summary as barplot
+p <- ggplot(mrm_results_saliva_df,
+            aes(x = Variable, y = coef_median, fill = Variable, group = Taxonomic_level)) +
+    geom_bar(aes(alpha = Taxonomic_level), stat = "identity", position = position_dodge(width = 0.9)) +
+    geom_errorbar(aes(ymin = coef_q1, ymax = coef_q3), position = position_dodge(width = 0.9), width = 0.2) +
+    scale_fill_manual(values = var_cols) +
+    scale_alpha_discrete(range = c(0.4, 1), name = "Microbial taxonomic level") +
+    geom_text(aes(label = sig, y = ifelse(coef_median > 0, coef_q3 + 0.1, coef_q1 - 0.1)),
+                  position = position_dodge(width = 0.9), size = 4) +
+    facet_grid(~ Distance, scale = "free", space = "free") +
+    labs(y = "MRM coefficient", x = "") +
+    theme(legend.position = "bottom",
+          axis.text.x = element_text(hjust = 1),
+          panel.grid = element_blank()) +
+    guides(fill = "none")
+
+ggsave(p, filename = file.path(subdir, "mrm_results_saliva_barplot.png"), width = 8, height = 5)
+
+################################
+#### Effect of specimen age ####
+################################
+
+## Age distances
+samples_ages <- data.frame(phy_sp_f@sam_data) %>% rownames_to_column("Sample") %>%
+            select(Sample, Year) %>% 
+            # If year is a range, assume most recent value
+            mutate(Year_most_recent = case_when(is.na(as.numeric(Year)) ~ as.numeric(str_remove_all(Year, "<|\\?| \\(received\\)|[0-9][0-9][0-9][0-9]-")), TRUE ~ as.numeric(Year))) %>%
+            filter(!is.na(Year_most_recent))
+
+# Calculate age distances
+age_dist <- outer(samples_ages$Year_most_recent, samples_ages$Year_most_recent, FUN = Vectorize(function(x, y) abs(x - y))) %>% scale
+colnames(age_dist) <- samples_ages$Sample
+rownames(age_dist) <- samples_ages$Sample
+
+age_dist <- as.dist(age_dist)
+
+#### Filter other distance matrices ####
+# Keep only samples with age information
+# Species
+species_filt_dist <- as.dist(as.matrix(species_dist)[rownames(as.matrix(age_dist)), colnames(as.matrix(age_dist))])
+
+# Phylogenetic
+phy_filt_dist <- as.dist(as.matrix(phy_dist)[rownames(as.matrix(age_dist)), colnames(as.matrix(age_dist))])
+
+# Diet
+diet_filt_dist <- as.dist(as.matrix(diet_dist)[rownames(as.matrix(age_dist)), colnames(as.matrix(age_dist))])
+
+# Habitat
+habitat_filt_dist <- as.dist(as.matrix(habitat_dist)[rownames(as.matrix(age_dist)), colnames(as.matrix(age_dist))])
+
+# Ruminant
+ruminant_filt_dist <- as.dist(as.matrix(ruminant_dist)[rownames(as.matrix(age_dist)), colnames(as.matrix(age_dist))])
+
+#### Run MRM on this subset ####
+new_distance_list = list("species_filt_dist" = species_filt_dist,
+                       "phy_filt_dist" = phy_dist_filt,
+                       "diet_filt_dist" = diet_dist_filt,
+                       "habitat_filt_dist" = habitat_dist_filt,
+                       "ruminant_filt_dist" = ruminant_dist_filt,
+                       "age_dist" = age_dist)
+
+mrm_results_age <- list()
+
+# Dataframe mapping Sample to Species
+sample_species_map <- data.frame(phy_sp_f@sam_data) %>% rownames_to_column("Sample") %>%
+                          select(Sample, Species) %>% filter(Sample %in% row.names(as.matrix(age_dist)))
+
+for(i in 1:length(dist_list)) {
+    # For each dataset for each taxonomic level
+    tax <- names(dist_list)[i] # Taxonomic level
+    distances <- dist_list[[i]] # List of distance matrices (jaccard, aitchison, philr)
+    for (method in names(distances)) {
+        cat("Running MRM for", method, "in", tax, "level with age info\n")
+        mb_dist <- distances[[method]]
+        ## Important: subset to samples represented in the age dataset
+        mb_dist_filt <- as.dist(as.matrix(mb_dist)[rownames(as.matrix(age_dist)), colnames(as.matrix(proteome_dist))])
+        df <- sampling_mrm(mb_dist = mb_dist_filt, predictor_dists = new_distance_list, niter = 100, sample_map = sample_species_map)
+        df$Taxonomic_level <- tax
+        df$Distance <- method
+        mrm_results_age[[paste(tax, method, sep="-")]] <- df
+    }
+}
+
+# Display results
+mrm_results_age_df <- bind_rows(mrm_results_age) %>% dplyr::filter(Variable != "Int") %>%
+                    mutate(sig = case_when(pval < 0.05 ~ "*",
+                                           TRUE ~ "")) %>%
+                    mutate(Distance = factor(recode(Distance,
+                                            "jaccard" = "Jaccard",
+                                            "aitchison" = "Aitchison",
+                                            "philr" = "Philr"),
+                                            levels = c("Aitchison", "Philr", "Jaccard"))) %>%
+                    mutate(Taxonomic_level = factor(Taxonomic_level, levels = c("species", "genus", "family", "order", "class", "phylum"))) %>%
+                    mutate(Variable = str_remove(Variable, "_dist_filt")) %>% 
+                    mutate(Variable = factor(recode(Variable,
+                                            "species_filt" = "Species identity",
+                                            "phy_filt" = "Host phylogeny",
+                                            "diet_filt" = "Diet",
+                                            "ruminant_filt" = "Ruminant status",
+                                            "habitat_filt" = "Habitat",
+                                            "age" = "Specimen age"),
+                                            levels = c("Species identity", "Host phylogeny", "Diet", "Age",  "Ruminant status", "Habitat")))
+
+colnames(mrm_results_age_df) <- gsub('mb_dist', 'coef', colnames(mrm_results_age_df), fixed=TRUE)
+
+write.csv(mrm_results_age_df, file = file.path(subdir, "mrm_results_age.csv"), row.names = FALSE, quote = TRUE)
+
+mrm_results_age_df <- mrm_results_age_df %>% dplyr::filter(Taxonomic_level %in% c("species", "genus", "order", "phylum"))
+
+# Plot result summary as barplot
+p <- ggplot(mrm_results_saliva_df,
+            aes(x = Variable, y = coef_median, fill = Variable, group = Taxonomic_level)) +
+    geom_bar(aes(alpha = Taxonomic_level), stat = "identity", position = position_dodge(width = 0.9)) +
+    geom_errorbar(aes(ymin = coef_q1, ymax = coef_q3), position = position_dodge(width = 0.9), width = 0.2) +
+    scale_fill_manual(values = var_cols) +
+    scale_alpha_discrete(range = c(0.4, 1), name = "Microbial taxonomic level") +
+    geom_text(aes(label = sig, y = ifelse(coef_median > 0, coef_q3 + 0.1, coef_q1 - 0.1)),
+                  position = position_dodge(width = 0.9), size = 4) +
+    facet_grid(~ Distance, scale = "free", space = "free") +
+    labs(y = "MRM coefficient", x = "") +
+    theme(legend.position = "bottom",
+          axis.text.x = element_text(hjust = 1),
+          panel.grid = element_blank()) +
+    guides(fill = "none")
+
+ggsave(p, filename = file.path(subdir, "mrm_results_age_barplot.png"), width = 8, height = 5)
+
 #########################
 #### Tree congruence ####
 #########################
@@ -439,7 +687,7 @@ links <- samples_to_species %>%
         select(phy1, phy2, colour)
 
 # Microbiome tree from Jaccard distances
-mb_dist_jaccard <- vegdist(t(phy_sp_f@otu_table), method="jaccard")
+mb_dist_jaccard <- vegdist(t(phy_sp_f@otu_table), method="jaccard", binary = TRUE)
 mb_tree_jaccard <- nj(mb_dist_jaccard)
 mb_dist_jaccard_matrix <- as.matrix(mb_dist_jaccard)
 
@@ -587,9 +835,9 @@ dev.off()
 
 coph <- cophylo(tr1=nj(diet_sp_dist), tr2=mb_tree_philr, assoc=links)
 
-png(file.path(subdir, "cophyloplot_philr_diet.png"), width = 800, height = 500, length.line = 0, gap = 0, rotate = FALSE)
+png(file.path(subdir, "cophyloplot_philr_diet.png"), width = 800, height = 500)
 par(mar=c(5, 4, 4, 2) + 0.1)
-plot(coph, link.lwd=1, link.lty="solid", link.col=links$colour)
+plot(coph, link.lwd=1, link.lty="solid", link.col=links$colour, length.line = 0, gap = 0, rotate = FALSE)
 dev.off()
 
 ### Rerun tests with one microbiome per species
