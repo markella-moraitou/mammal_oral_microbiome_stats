@@ -309,7 +309,10 @@ distances_with_species <- list("species_dist" = species_dist,
                             "habitat_dist" = habitat_dist,
                             "ruminant_dist" = ruminant_dist)
 
-phy_list <- c("phy_sp_f", "phy_artio", "phy_prim", "phy_habitat")
+# Create an extra phyloseq with infraorder Pecora: comparable divergence time to primates
+phy_pecora <- subset_samples(phy_sp_f, Infraorder == "Pecora") 
+
+phy_list <- c("phy_sp_f", "phy_artio", "phy_pecora", "phy_prim", "phy_habitat")
 
 mrm_results_nospecies <- list()
 mrm_results_species <- list()
@@ -353,10 +356,10 @@ mrm_results_nospecies_df <- bind_rows(mrm_results_nospecies) %>% dplyr::filter(V
                     mutate(Dataset = factor(recode(Dataset,
                                             "phy_sp_f" = "Entire dataset",
                                             "phy_artio" = "Artiodactyla",
+                                            "phy_pecora" = "Pecora",
                                             "phy_prim" = "Primates",
-                                            "phy_carni" = "Carnivora",
                                             "phy_habitat" = "Marine v. Terrest."),
-                                            levels =c("Entire dataset", "Artiodactyla", "Carnivora", "Primates", "Marine v. Terrest."))) %>%
+                                            levels =c("Entire dataset", "Artiodactyla", "Pecora", "Primates", "Marine v. Terrest."))) %>%
                     mutate(Variable = str_remove(Variable, "_dist_filt")) %>%
                     mutate(Variable = factor(recode(Variable,
                                             "phy" = "Host phylogeny",
@@ -393,7 +396,7 @@ p <- ggplot(mrm_results_nospecies_df,
           panel.grid = element_blank()) +
     guides(fill = "none")
 
-ggsave(p, filename = file.path(subdir, "mrm_results_without_species_barplot.png"), width = 8, height = 10)
+ggsave(p, filename = file.path(subdir, "mrm_results_without_species_barplot.png"), width = 10, height = 10)
 
 # Display results with species matrix
 mrm_results_species_df <- bind_rows(mrm_results_species) %>% dplyr::filter(Variable != "Int") %>%
@@ -408,10 +411,10 @@ mrm_results_species_df <- bind_rows(mrm_results_species) %>% dplyr::filter(Varia
                     mutate(Dataset = factor(recode(Dataset,
                                             "phy_sp_f" = "Entire dataset",
                                             "phy_artio" = "Artiodactyla",
+                                            "phy_pecora" = "Pecora",
                                             "phy_prim" = "Primates",
-                                            "phy_carni" = "Carnivora",
                                             "phy_habitat" = "Marine v. Terrest."),
-                                            levels =c("Entire dataset", "Artiodactyla", "Carnivora", "Primates", "Marine v. Terrest."))) %>%
+                                            levels =c("Entire dataset", "Artiodactyla", "Pecora", "Primates", "Marine v. Terrest."))) %>%
                     mutate(Variable = str_remove(Variable, "_dist_filt")) %>% 
                     mutate(Variable = factor(recode(Variable,
                                             "species" = "Species identity",
@@ -443,7 +446,7 @@ p <- ggplot(mrm_results_species_df,
           panel.grid = element_blank()) +
     guides(fill = "none")
 
-ggsave(p, filename = file.path(subdir, "mrm_results_with_species_barplot.png"), width = 8, height = 10)
+ggsave(p, filename = file.path(subdir, "mrm_results_with_species_barplot.png"), width = 10, height = 10)
 
 ######################################
 #### Effect of saliva composition ####
@@ -492,7 +495,7 @@ ruminant_filt_dist <- as.dist(as.matrix(ruminant_dist)[rownames(as.matrix(proteo
 
 #### Run MRM on this subset ####
 new_distance_list = list("species_filt_dist" = species_filt_dist,
-                       "phy_filt_dist" = phy_dist_filt,
+                       "phy_filt_dist" = phy_filt_dist,
                        "diet_filt_dist" = diet_dist_filt,
                        "habitat_filt_dist" = habitat_dist_filt,
                        "ruminant_filt_dist" = ruminant_dist_filt,
@@ -601,7 +604,7 @@ ruminant_filt_dist <- as.dist(as.matrix(ruminant_dist)[rownames(as.matrix(age_di
 
 #### Run MRM on this subset ####
 new_distance_list = list("species_filt_dist" = species_filt_dist,
-                       "phy_filt_dist" = phy_dist_filt,
+                       "phy_filt_dist" = phy_filt_dist,
                        "diet_filt_dist" = diet_dist_filt,
                        "habitat_filt_dist" = habitat_dist_filt,
                        "ruminant_filt_dist" = ruminant_dist_filt,
