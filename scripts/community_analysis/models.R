@@ -496,9 +496,9 @@ ruminant_filt_dist <- as.dist(as.matrix(ruminant_dist)[rownames(as.matrix(proteo
 #### Run MRM on this subset ####
 new_distance_list = list("species_filt_dist" = species_filt_dist,
                        "phy_filt_dist" = phy_filt_dist,
-                       "diet_filt_dist" = diet_dist_filt,
-                       "habitat_filt_dist" = habitat_dist_filt,
-                       "ruminant_filt_dist" = ruminant_dist_filt,
+                       "diet_filt_dist" = diet_filt_dist,
+                       "habitat_filt_dist" = habitat_filt_dist,
+                       "ruminant_filt_dist" = ruminant_filt_dist,
                        "proteome_dist" = proteome_dist)
 
 mrm_results_saliva_prot <- list()
@@ -605,9 +605,9 @@ ruminant_filt_dist <- as.dist(as.matrix(ruminant_dist)[rownames(as.matrix(age_di
 #### Run MRM on this subset ####
 new_distance_list = list("species_filt_dist" = species_filt_dist,
                        "phy_filt_dist" = phy_filt_dist,
-                       "diet_filt_dist" = diet_dist_filt,
-                       "habitat_filt_dist" = habitat_dist_filt,
-                       "ruminant_filt_dist" = ruminant_dist_filt,
+                       "diet_filt_dist" = diet_filt_dist,
+                       "habitat_filt_dist" = habitat_filt_dist,
+                       "ruminant_filt_dist" = ruminant_filt_dist,
                        "age_dist" = age_dist)
 
 mrm_results_age <- list()
